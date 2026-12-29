@@ -1,19 +1,19 @@
 
 import os
-import io
 import torch
 import streamlit as st
 import numpy as np
 
 from PIL import Image
 from torchvision import models, transforms
+from huggingface_hub import hf_hub_download
 from pytorch_grad_cam import GradCAM
 from pytorch_grad_cam.utils.image import show_cam_on_image
 from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
 
-# ------------------------------------------------
-# APPLICATION CONFIGURATION
-# ------------------------------------------------
+# ---------------------------------------
+# CONFIGURATION
+# ---------------------------------------
 
 st.set_page_config(
     page_title="PathoScan AI",
@@ -21,20 +21,16 @@ st.set_page_config(
     layout="wide"
 )
 
+REPO_ID = "themkf/PathoScanAI"
+MODEL_FILENAME = "pathoscan_resnet18_best.pth"
+
+DEVICE = torch.device("cpu")
+
 CLASS_NAMES = ["Non-metastatic", "Metastatic"]
 
-MODEL_PATH = os.environ.get(
-    "MODEL_PATH",
-    "pathoscan_resnet18_best.pth"
-)
-
-DEVICE = torch.device(
-    "cuda" if torch.cuda.is_available() else "cpu"
-)
-
-# ------------------------------------------------
+# ---------------------------------------
 # IMAGE PREPROCESSING
-# ------------------------------------------------
+# ---------------------------------------
 
 transform = transforms.Compose([
     transforms.Resize((96, 96)),
@@ -45,42 +41,51 @@ transform = transforms.Compose([
     )
 ])
 
-# ------------------------------------------------
-# LOAD TRAINED MODEL
-# ------------------------------------------------
+# ---------------------------------------
+# LOAD MODEL FROM HUGGING FACE
+# ---------------------------------------
 
 @st.cache_resource
 def load_model():
 
-    if not os.path.exists(MODEL_PATH):
-        raise FileNotFoundError(
-            f"Model checkpoint not found: {MODEL_PATH}"
-        )
-
-    model = models.resnet18(weights=None)
-    model.fc = torch.nn.Linear(model.fc.in_features, 2)
-
-    checkpoint = torch.load(
-        MODEL_PATH,
-        map_location=DEVICE,
-        weights_only=False
+    model_path = hf_hub_download(
+        repo_id=REPO_ID,
+        filename=MODEL_FILENAME
     )
 
-    model.load_state_dict(checkpoint["model_state_dict"])
+    model = models.resnet18(weights=None)
+    model.fc = torch.nn.Linear(
+        model.fc.in_features, 2
+    )
+
+    try:
+        checkpoint = torch.load(
+            model_path,
+            map_location=DEVICE,
+            weights_only=True
+        )
+    except TypeError:
+        checkpoint = torch.load(
+            model_path,
+            map_location=DEVICE
+        )
+
+    model.load_state_dict(
+        checkpoint["model_state_dict"]
+    )
+
     model.to(DEVICE)
     model.eval()
 
     return model
 
-
-# ------------------------------------------------
-# PREDICTION AND GRAD-CAM
-# ------------------------------------------------
+# ---------------------------------------
+# IMAGE ANALYSIS
+# ---------------------------------------
 
 def analyze_image(image, model):
 
     image = image.convert("RGB")
-
     image_tensor = transform(image)
     input_tensor = image_tensor.unsqueeze(0).to(DEVICE)
 
@@ -96,7 +101,9 @@ def analyze_image(image, model):
         target_layers=target_layers
     )
 
-    targets = [ClassifierOutputTarget(predicted_class)]
+    targets = [
+        ClassifierOutputTarget(predicted_class)
+    ]
 
     try:
         with torch.enable_grad():
@@ -110,10 +117,15 @@ def analyze_image(image, model):
     mean = np.array([0.485, 0.456, 0.406])
     std = np.array([0.229, 0.224, 0.225])
 
-    rgb_image = image_tensor.permute(1, 2, 0).numpy()
-    rgb_image = np.clip(rgb_image * std + mean, 0, 1)
+    rgb_image = image_tensor.permute(
+        1, 2, 0
+    ).numpy()
 
-    heatmap_overlay = show_cam_on_image(
+    rgb_image = np.clip(
+        rgb_image * std + mean, 0, 1
+    )
+
+    overlay = show_cam_on_image(
         rgb_image,
         grayscale_cam,
         use_rgb=True
@@ -121,29 +133,33 @@ def analyze_image(image, model):
 
     return {
         "prediction": CLASS_NAMES[predicted_class],
-        "confidence": float(probabilities[predicted_class].item()),
+        "confidence": float(
+            probabilities[predicted_class].item()
+        ),
+        "probabilities": probabilities.cpu().numpy(),
         "original": rgb_image,
         "heatmap": grayscale_cam,
-        "overlay": heatmap_overlay
+        "overlay": overlay
     }
 
-
-# ------------------------------------------------
+# ---------------------------------------
 # USER INTERFACE
-# ------------------------------------------------
+# ---------------------------------------
 
 st.title("🔬 PathoScan AI")
 
-st.subheader("AI-Assisted Histopathological Image Analysis")
-
-st.write(
-    "A deep-learning research prototype for classifying "
-    "PCam-style lymph-node histopathology patches."
+st.subheader(
+    "AI-Assisted Histopathological Image Analysis"
 )
 
+st.markdown("""
+A deep-learning research prototype using ResNet18
+to classify PCam-style lymph-node histopathology patches.
+""")
+
 st.info(
-    "Upload one H&E histopathology image patch. "
-    "The system resizes it to 96 × 96 pixels."
+    "Upload an H&E histopathology image patch "
+    "for AI-assisted analysis."
 )
 
 uploaded_file = st.file_uploader(
@@ -151,91 +167,101 @@ uploaded_file = st.file_uploader(
     type=["png", "jpg", "jpeg", "tif", "tiff"]
 )
 
-if uploaded_file is not None:
+if uploaded_file:
 
     image = Image.open(uploaded_file).convert("RGB")
 
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.image(
-            image,
-            caption="Uploaded Histopathology Image",
-            use_container_width=True
-        )
+    st.subheader("Uploaded Image")
+    st.image(image, use_container_width=True)
 
     if st.button("Analyze Image", type="primary"):
 
-        with st.spinner("Analyzing histopathology image..."):
+        try:
+            with st.spinner("Loading model and analyzing image..."):
 
-            try:
                 model = load_model()
                 result = analyze_image(image, model)
 
-                st.success("Analysis completed!")
+            st.success("Analysis completed!")
 
-                st.divider()
-                st.subheader("Prediction Results")
+            st.divider()
+            st.header("Analysis Results")
 
+            col1, col2 = st.columns(2)
+
+            with col1:
                 st.metric(
                     "Predicted Class",
                     result["prediction"]
                 )
 
+            with col2:
                 st.metric(
                     "Model Confidence",
                     f"{result['confidence'] * 100:.2f}%"
                 )
 
-                st.subheader("Grad-CAM Explainability")
+            st.subheader("Class Probabilities")
 
-                col1, col2 = st.columns(2)
+            for name, probability in zip(
+                CLASS_NAMES,
+                result["probabilities"]
+            ):
+                st.write(
+                    f"{name}: {probability * 100:.2f}%"
+                )
+                st.progress(float(probability))
 
-                with col1:
-                    st.image(
-                        result["original"],
-                        caption="Processed Original Image",
-                        use_container_width=True
-                    )
+            st.divider()
+            st.header("Grad-CAM Explainability")
 
-                with col2:
-                    st.image(
-                        result["overlay"],
-                        caption="Grad-CAM Heatmap Overlay",
-                        use_container_width=True
-                    )
+            col1, col2 = st.columns(2)
 
-                report = f"""
+            with col1:
+                st.image(
+                    result["original"],
+                    caption="Processed Original Image",
+                    use_container_width=True
+                )
+
+            with col2:
+                st.image(
+                    result["overlay"],
+                    caption="Grad-CAM Overlay",
+                    use_container_width=True
+                )
+
+            report = f"""
 PATHOSCAN AI - ANALYSIS REPORT
 
 Prediction: {result['prediction']}
 Model confidence: {result['confidence'] * 100:.2f}%
 
-Model: ResNet18
+Model architecture: ResNet18
 Dataset: PatchCamelyon (PCam)
-Task: Lymph-node metastasis patch classification
+Classification task: Lymph-node metastasis patches
 
 IMPORTANT:
-This is a research prototype.
-The result is not a clinical diagnosis.
-The confidence score is not a calibrated probability.
+Research prototype only.
+Not a clinical diagnosis.
+Confidence is not a calibrated probability.
 Grad-CAM is an approximate model explanation.
 """
 
-                st.download_button(
-                    "Download Analysis Report",
-                    data=report,
-                    file_name="PathoScan_AI_Report.txt",
-                    mime="text/plain"
-                )
+            st.download_button(
+                "Download Analysis Report",
+                data=report,
+                file_name="PathoScan_AI_Report.txt",
+                mime="text/plain"
+            )
 
-                st.warning(
-                    "Research use only. This system has not been "
-                    "validated for clinical diagnosis."
-                )
+            st.warning(
+                "This research prototype is not validated "
+                "for clinical diagnosis."
+            )
 
-            except Exception as e:
-                st.error(f"Analysis error: {e}")
+        except Exception as error:
+            st.error(f"Analysis failed: {error}")
 
 st.divider()
 
