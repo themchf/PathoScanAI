@@ -58,17 +58,12 @@ def load_model():
         model.fc.in_features, 2
     )
 
-    try:
-        checkpoint = torch.load(
-            model_path,
-            map_location=DEVICE,
-            weights_only=True
-        )
-    except TypeError:
-        checkpoint = torch.load(
-            model_path,
-            map_location=DEVICE
-        )
+   checkpoint = torch.load(
+    model_path,
+    map_location=DEVICE,
+    weights_only=False
+)
+        
 
     model.load_state_dict(
         checkpoint["model_state_dict"]
