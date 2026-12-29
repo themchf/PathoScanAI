@@ -47,28 +47,21 @@ transform = transforms.Compose([
 
 @st.cache_resource
 def load_model():
-
     model_path = hf_hub_download(
         repo_id=REPO_ID,
         filename=MODEL_FILENAME
     )
 
     model = models.resnet18(weights=None)
-    model.fc = torch.nn.Linear(
-        model.fc.in_features, 2
+    model.fc = torch.nn.Linear(model.fc.in_features, 2)
+
+    checkpoint = torch.load(
+        model_path,
+        map_location=DEVICE,
+        weights_only=False
     )
 
-   checkpoint = torch.load(
-    model_path,
-    map_location=DEVICE,
-    weights_only=False
-)
-        
-
-    model.load_state_dict(
-        checkpoint["model_state_dict"]
-    )
-
+    model.load_state_dict(checkpoint["model_state_dict"])
     model.to(DEVICE)
     model.eval()
 
